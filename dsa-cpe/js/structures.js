@@ -5,6 +5,17 @@
     return { value: value, left: null, right: null };
   }
 
+  function precedence(op) {
+    if (op === '+' || op === '-') return 1;
+    if (op === '*' || op === '/') return 2;
+    if (op === '^') return 3;
+    return 0;
+  }
+
+  function isOperator(token) {
+    return token === '+' || token === '-' || token === '*' || token === '/' || token === '^';
+  }
+
   function walk(root, order, result) {
     if (!root) return;
     if (order === 'pre') result.push(root.value);
@@ -12,6 +23,94 @@
     if (order === 'in') result.push(root.value);
     walk(root.right, order, result);
     if (order === 'post') result.push(root.value);
+  }
+
+  function walkInfix(root, parentPrec, isRightChild) {
+    if (!root) return '';
+    if (!isOperator(root.value)) return root.value;
+
+    var myPrec = precedence(root.value);
+    var leftStr = walkInfix(root.left, myPrec, false);
+    var rightStr = walkInfix(root.right, myPrec, true);
+    var expr = leftStr + ' ' + root.value + ' ' + rightStr;
+
+    var needParens =
+      myPrec < parentPrec ||
+      (myPrec === parentPrec && isRightChild && root.value !== '^') ||
+      (myPrec === parentPrec && !isRightChild && root.value === '^');
+
+    return needParens ? '(' + expr + ')' : expr;
+  }
+
+  function buildExpressionTree(expr) {
+    var tokens = expr.replace(/\s+/g, '').match(/[A-Za-z0-9]+|[+\-*/^()]/g);
+    if (!tokens || tokens.join('') !== expr.replace(/\s+/g, '')) {
+      return { error: 'Invalid characters found. Use letters, numbers, +, -, *, /, ^, and ( ).' };
+    }
+
+    var values = [];
+    var ops = [];
+    var nodeCount = 0;
+    var expectOperand = true;
+
+    function applyOperator() {
+      var op = ops.pop();
+      if (values.length < 2) return false;
+      var right = values.pop();
+      var left = values.pop();
+      var opNode = node(op);
+      opNode.left = left;
+      opNode.right = right;
+      values.push(opNode);
+      nodeCount += 1;
+      return true;
+    }
+
+    for (var i = 0; i < tokens.length; i += 1) {
+      var token = tokens[i];
+
+      if (token === '(') {
+        if (!expectOperand) return { error: 'Missing operator before "(".' };
+        ops.push(token);
+      } else if (token === ')') {
+        if (expectOperand) return { error: 'Empty parentheses or misplaced ")".' };
+        while (ops.length && ops[ops.length - 1] !== '(') {
+          if (!applyOperator()) return { error: 'Invalid expression structure.' };
+        }
+        if (!ops.length) return { error: 'Mismatched closing parenthesis ")".' };
+        ops.pop();
+        expectOperand = false;
+      } else if (isOperator(token)) {
+        if (expectOperand) return { error: 'Unexpected operator "' + token + '".' };
+        while (ops.length && ops[ops.length - 1] !== '(') {
+          var top = ops[ops.length - 1];
+          var shouldPop = token === '^'
+            ? precedence(top) > precedence(token)
+            : precedence(top) >= precedence(token);
+          if (!shouldPop) break;
+          if (!applyOperator()) return { error: 'Invalid expression structure.' };
+        }
+        ops.push(token);
+        expectOperand = true;
+      } else {
+        if (!expectOperand) return { error: 'Missing operator before "' + token + '".' };
+        values.push(node(token));
+        nodeCount += 1;
+        expectOperand = false;
+      }
+    }
+
+    if (expectOperand) return { error: 'Expression cannot end with an operator.' };
+
+    while (ops.length) {
+      if (ops[ops.length - 1] === '(') return { error: 'Mismatched opening parenthesis "(".' };
+      if (!applyOperator()) return { error: 'Invalid expression structure.' };
+    }
+
+    if (values.length !== 1) return { error: 'Invalid expression structure.' };
+    if (nodeCount > 31) return { error: 'Expression creates ' + nodeCount + ' nodes (maximum is 31).' };
+
+    return { root: values[0], count: nodeCount };
   }
 
   function drawTree(container, root) {
@@ -84,8 +183,8 @@
     element.classList.toggle('error', Boolean(isError));
   }
 
-  function clearTree(container, countElement, outputElements, messageElement) {
-    container.innerHTML = '<p class="empty-state">Your tree will appear here.</p>';
+  function clearTree(container, countElement, outputElements, messageElement, defaultText) {
+    container.innerHTML = '<p class="empty-state">' + defaultText + '</p>';
     countElement.textContent = 'No tree built';
     outputElements.forEach(function (element) { element.textContent = '—'; });
     setMessage(messageElement, '', false);
@@ -96,46 +195,45 @@
     var treeView = document.getElementById('tree-view');
     var treeCount = document.getElementById('tree-count');
     var treeMessage = document.getElementById('tree-message');
-    var treeOutputs = [document.getElementById('in-order'), document.getElementById('pre-order'), document.getElementById('post-order')];
+    var treeInput = document.getElementById('tree-expression');
+    var inOrderEl = document.getElementById('in-order');
+    var preOrderEl = document.getElementById('pre-order');
+    var postOrderEl = document.getElementById('post-order');
+    var treeOutputs = [inOrderEl, preOrderEl, postOrderEl];
+
     binaryForm.addEventListener('submit', function (event) {
       event.preventDefault();
-      var amount = Number(document.getElementById('tree-node-count').value);
-      var marker = document.getElementById('empty-marker').value.trim();
-      var slots = document.getElementById('tree-values').value.split(/\r?\n/).map(function (value) { return value.trim(); });
-      while (slots.length && !slots[slots.length - 1]) slots.pop();
-      if (!Number.isInteger(amount) || amount < 1 || amount > 31) return setMessage(treeMessage, 'Choose a node count from 1 to 31.', true);
-      if (!marker || /\r?\n/.test(marker)) return setMessage(treeMessage, 'Enter a non-empty marker on one line.', true);
-      if (slots.some(function (value) { return !value; })) return setMessage(treeMessage, 'Each slot needs a value or the empty-node marker.', true);
-      if (slots.some(function (value) { return value === marker; }) && slots.filter(function (value) { return value !== marker; }).length !== amount) return setMessage(treeMessage, 'The number of non-empty values must match the node count.', true);
-      var values = slots.filter(function (value) { return value !== marker; });
-      if (values.length !== amount) return setMessage(treeMessage, 'The number of non-empty values must match the node count.', true);
-      var root = null, nodes = [];
-      slots.forEach(function (value, slotIndex) {
-        nodes[slotIndex] = value === marker ? null : node(value);
-      });
-      if (!nodes[0]) return setMessage(treeMessage, 'The root slot (first line) cannot be empty.', true);
-      for (var slot = 1; slot < nodes.length; slot += 1) {
-        if (nodes[slot] && !nodes[Math.floor((slot - 1) / 2)]) return setMessage(treeMessage, 'Node at line ' + (slot + 1) + ' has an empty parent slot.', true);
+      var expr = treeInput.value.trim();
+
+      if (!expr) {
+        return setMessage(treeMessage, 'Enter an algebraic expression.', true);
       }
-      nodes.forEach(function (current, slotIndex) {
-        if (!current) return;
-        if (slotIndex === 0) root = current;
-        else if (slotIndex % 2 === 1) nodes[Math.floor((slotIndex - 1) / 2)].left = current;
-        else nodes[Math.floor((slotIndex - 2) / 2)].right = current;
-      });
-      drawTree(treeView, root);
-      treeCount.textContent = amount + (amount === 1 ? ' node' : ' nodes');
-      treeOutputs.forEach(function (output, index) {
-        var result = [];
-        walk(root, ['in', 'pre', 'post'][index], result);
-        output.textContent = result.join('  ·  ');
-      });
-      setMessage(treeMessage, 'Tree built successfully.', false);
+
+      var parsed = buildExpressionTree(expr);
+      if (parsed.error) {
+        return setMessage(treeMessage, parsed.error, true);
+      }
+
+      drawTree(treeView, parsed.root);
+      treeCount.textContent = parsed.count + (parsed.count === 1 ? ' node' : ' nodes');
+
+      inOrderEl.textContent = walkInfix(parsed.root, 0, false);
+
+      var preResult = [];
+      walk(parsed.root, 'pre', preResult);
+      preOrderEl.textContent = preResult.join(' ');
+
+      var postResult = [];
+      walk(parsed.root, 'post', postResult);
+      postOrderEl.textContent = postResult.join(' ');
+
+      setMessage(treeMessage, 'Expression tree built successfully.', false);
     });
+
     document.getElementById('tree-clear').addEventListener('click', function () {
-      clearTree(treeView, treeCount, treeOutputs, treeMessage);
+      treeInput.value = '';
+      clearTree(treeView, treeCount, treeOutputs, treeMessage, 'Your tree will appear here.');
     });
-    binaryForm.dispatchEvent(new Event('submit', { cancelable: true }));
   }
 
   var bstForm = document.getElementById('bst-form');
@@ -144,14 +242,20 @@
     var bstCount = document.getElementById('bst-count');
     var bstResult = document.getElementById('bst-in-order');
     var bstMessage = document.getElementById('bst-message');
+    var bstInput = document.getElementById('bst-values');
+
     bstForm.addEventListener('submit', function (event) {
       event.preventDefault();
-      var amount = Number(document.getElementById('bst-node-count').value);
-      var tokens = document.getElementById('bst-values').value.trim().split(/[\s,]+/).filter(Boolean);
+      var tokens = bstInput.value.trim().split(/[\s,]+/).filter(Boolean);
+      var amount = tokens.length;
       var numberPattern = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
-      if (!Number.isInteger(amount) || amount < 1 || amount > 31) return setMessage(bstMessage, 'Choose a node count from 1 to 31.', true);
-      if (tokens.length !== amount) return setMessage(bstMessage, 'Enter exactly ' + amount + ' numbers.', true);
-      if (tokens.some(function (value) { return !numberPattern.test(value) || !Number.isFinite(Number(value)); })) return setMessage(bstMessage, 'Values must be finite numbers only.', true);
+
+      if (amount < 1) return setMessage(bstMessage, 'Enter at least 1 number.', true);
+      if (amount > 31) return setMessage(bstMessage, 'Enter up to 31 numbers (currently ' + amount + ').', true);
+      if (tokens.some(function (value) { return !numberPattern.test(value) || !Number.isFinite(Number(value)); })) {
+        return setMessage(bstMessage, 'Values must be finite numbers only.', true);
+      }
+
       var root = null;
       tokens.forEach(function (value) {
         var current = node(value);
@@ -163,17 +267,19 @@
           branch = branch[side];
         }
       });
+
       drawTree(bstView, root);
       bstCount.textContent = amount + (amount === 1 ? ' node' : ' nodes');
       var result = [];
       walk(root, 'in', result);
-      bstResult.textContent = result.join('  ·  ');
+      bstResult.textContent = result.join(' ');
       setMessage(bstMessage, 'Search tree built successfully.', false);
     });
+
     document.getElementById('bst-clear').addEventListener('click', function () {
-      clearTree(bstView, bstCount, [bstResult], bstMessage);
+      bstInput.value = '';
+      clearTree(bstView, bstCount, [bstResult], bstMessage, 'Your search tree will appear here.');
     });
-    bstForm.dispatchEvent(new Event('submit', { cancelable: true }));
   }
 
   var board = document.getElementById('hanoi-board');
